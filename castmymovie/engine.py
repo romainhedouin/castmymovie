@@ -89,7 +89,7 @@ def have_ffmpeg() -> bool:
 
 def probe(path: Path) -> dict:
     p = subprocess.run(
-        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", str(path)],
         capture_output=True, text=True,
     )
     if p.returncode:
@@ -539,6 +539,11 @@ def build_cmd(src: Path, dst: Path, plan: Plan, info: dict, max_mbps: float) -> 
     if plan.audio_idx is not None:
         cmd += ["-map", f"0:{plan.audio_idx}"]
     cmd += ["-sn", "-dn"] + _video_args(plan, v, max_mbps) + _audio_args(plan)
+    chapters = info.get("chapters") or []
+    if chapters and not any(c.get("tags", {}).get("title") for c in chapters):
+        # ffmpeg then writes no chapter track but still points the video and audio at one (track 0): every later
+        # read warns "Referenced QT chapter track not found". Chapters without a single name are no loss
+        cmd += ["-map_chapters", "-1"]
     cmd += ["-avoid_negative_ts", "make_zero", "-movflags", "+faststart", "-f", "mp4", str(dst)]
     return cmd
 
