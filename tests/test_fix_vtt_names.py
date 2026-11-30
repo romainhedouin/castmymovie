@@ -40,7 +40,7 @@ class AsIsMovie(unittest.TestCase):
 
     def run_engine(self):
         sc = engine.scan(self.movie)
-        an = engine.analyze(sc)
+        an = engine.analyze(sc, subtitles=engine.subtitle_choices(sc))  # all three tracks
         self.assertFalse(an.plan.changes)  # played as-is
         return engine.convert(sc, an)
 
@@ -74,7 +74,7 @@ class Interrupted(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp(prefix="castmymovie-vtt-"))
         self.addCleanup(shutil.rmtree, self.d, True)
-        self.subs = [{"index": 2, "codec_name": "mov_text", "tags": {"language": "eng"}}]
+        self.subs = [engine.Subtitle("eng", index=2)]
         self.ours = self.d / "Movie.cast.eng.vtt"
         self.ours.write_text("WEBVTT\n\n00:00.000 --> 00:02.000\nfrom an earlier run\n")
 

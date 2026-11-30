@@ -1,4 +1,4 @@
-"""Find movie files on this computer for the file picker."""
+"""Find movie files on this computer for the file picker, and the subtitle files next to a movie."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from pathlib import Path
 VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".wmv", ".ts", ".m2ts", ".flv", ".mpg", ".mpeg"}
 SKIP_DIRS = {"node_modules", "Library", "Applications", ".git", ".Trash", "venv", ".venv", "__pycache__", "site-packages"}
 GENERATED = (".cast.mp4",)  # our own outputs: pick the original instead
+SUBTITLE_EXTS = {".srt", ".vtt", ".ass", ".ssa"}
+GENERATED_VTT = re.compile(r".+\.cast\.[\w-]+\.vtt", re.IGNORECASE)  # <name>.cast.<lang>.vtt, exported by the engine
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,19 @@ def find_videos(roots: list | None = None, max_depth: int = 4, min_bytes: int = 
     for r in roots:
         walk(r, 0)
     return sorted(found.values(), key=lambda f: f.mtime, reverse=True)[:limit]
+
+
+def subtitle_files(movie: Path) -> list:
+    """Subtitle files next to `movie`: those named after it (Movie.srt, Movie.en.srt), or all of them when it is the
+    only movie in its folder, as subtitles downloaded on their own rarely match its name. Not the .vtt files we export."""
+    try:
+        names = sorted(e.name for e in os.scandir(movie.parent) if e.is_file())
+    except OSError:
+        return []
+    alone = not any(is_candidate(n) for n in names if n != movie.name)
+    return [movie.parent / n for n in names
+            if Path(n).suffix.lower() in SUBTITLE_EXTS and not n.startswith(".") and not GENERATED_VTT.fullmatch(n)
+            and (alone or n.startswith(movie.stem + "."))]
 
 
 def clean_dropped_path(text: str) -> Path:

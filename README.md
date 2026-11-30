@@ -56,13 +56,16 @@ Prefer pipx? `pipx install .` works too.
 
 1. **Pick a movie.** It lists the movies in your Downloads, Movies, Desktop and Documents (type to filter),
    or type or drag in a path. `castmymovie path/to/movie.mkv` skips the list.
-2. **It checks the file** (about 4 s for a 2 GB movie), including the real bitrate profile.
+2. **It checks the file** (about 4 s for a 2 GB movie), including the real bitrate profile. If there are
+   subtitles, it asks whether to show them on the TV (the default is no), and which ones: a text track of the
+   movie, or a subtitle file next to it (`.srt`, `.vtt`, `.ass`). A file counts when it is named after the
+   movie (`Movie.srt`, `Movie.en.srt`), or whatever its name when the movie is alone in its folder.
 3. **You choose the quality.** Each option previews what it will do to *your* movie: nothing, a lossless
    remux that takes seconds, or a slower re-encode. For an HEVC (H.265) movie it first asks whether your TV
    plays HEVC: keep it (the default), or convert it to H.264 for an older Chromecast.
 4. **It converts and verifies.** Progress bar with speed and ETA. Ctrl-C stops cleanly and leaves no partial
    file. The result is saved next to the original as `<name>.cast.mp4` (the original is never touched), with
-   text subtitles as `<name>.cast.<lang>.vtt` files (even when the movie plays as it is, so your own `.vtt`
+   the subtitles you chose as `<name>.cast.<lang>.vtt` (even when the movie plays as it is, so your own `.vtt`
    files are never overwritten).
 5. **It casts.** It finds your TVs, asks where to start (`1:12:30`, or Enter for the beginning), and plays
    with a live panel: position, buffer, link health, and keys.
@@ -125,7 +128,7 @@ behind 6 Mbit/s is in [how it works](docs/how-it-works.md#why-6-mbits-for-24-ghz
 | Audio | AAC / MP3 / Opus / FLAC, ≤ 5.1 | convert to AAC (stereo 192 kbit/s, 5.1 384 kbit/s) |
 | Bitrate | worst 10 s window ≤ your limit | re-encode with a hard cap |
 | Frame rate, HDR | heads-up only | warned, not changed |
-| Subtitles | n/a | text tracks exported as `.vtt` |
+| Subtitles | n/a | the track or file you chose, exported as `.vtt` |
 
 ## Troubleshooting
 
@@ -160,7 +163,9 @@ address; the secret part of the movie's web address is written as `***`.
 
 ## Limits
 
-- Subtitles: the TV's player shows the `.vtt` file you pick at the cast step.
+- Subtitles: one set at a time, chosen before converting. The TV's player shows them in its own style, without
+  the styling of `.ass` files. A subtitle file that is not Unicode is read as Windows-1252, what older `.srt`
+  files use.
 - HDR sources are flagged, not tone-mapped. Image-based subtitles (PGS/VobSub) can't be converted.
 - One video stream and one audio track are kept (you are asked when there are several).
 - The TV must be able to reach the Mac over the network.

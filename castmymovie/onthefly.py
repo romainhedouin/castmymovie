@@ -311,7 +311,7 @@ def prepare(sc: engine.Scan, an: engine.Analysis, progress: engine.ProgressFacto
             a = next(s for s in sc.info["streams"] if s["index"] == plan.audio_idx)
             plan = dataclasses.replace(plan, audio="copy",
                                        audio_out_kbps=engine.audio_out_kbps(min(int(a.get("channels", 2) or 2), 6)))
-        subs = engine.export_subtitles(sc.path, engine.output_path(sc.path), sc.subtitles)
+        subs = engine.export_subtitles(sc.path, engine.output_path(sc.path), an.subtitles)
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise

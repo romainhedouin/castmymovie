@@ -152,8 +152,11 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(modes[6.0], "re-encode")
         self.assertEqual(modes[engine.NO_CAP_MBPS], "remux")
 
-    def test_subtitles_exported_as_vtt(self):
+    def test_subtitles_exported_as_vtt_only_when_chosen(self):
         sc, an, out = pipeline(self.d / "subs.mkv")
+        self.assertEqual(out.subtitles, [])
+        self.assertFalse(list(self.d.glob("subs.cast.*.vtt")))
+        sc, an, out = pipeline(self.d / "subs.mkv", overwrite=True, subtitles=engine.subtitle_choices(sc))
         vtt = self.d / "subs.cast.eng.vtt"
         self.assertEqual(out.subtitles, [vtt])
         self.assertIn("Hello there", vtt.read_text())

@@ -46,6 +46,7 @@ LANG_ALIASES = {
     "it": "ita", "pt": "por", "ja": "jpn", "ko": "kor", "zh": "zho", "chi": "zho",
     "nl": "nld", "dut": "nld", "ru": "rus",
 }
+KNOWN_LANGS = set(LANG_ALIASES) | set(LANG_ALIASES.values())  # what counts as a language in a subtitle file's name
 
 
 class CastError(Exception):
@@ -272,6 +273,38 @@ def scan(path: Path, progress: ProgressFactory = NullProgress) -> Scan:
     return s
 
 
+@dataclass(frozen=True)
+class Subtitle:
+    """Subtitles the TV can show: a text track of the movie (`index`), or a subtitle file next to it (`file`)."""
+    lang: str                  # language code, "und" when unknown
+    index: int | None = None
+    file: Path | None = None
+    title: str = ""
+
+    @property
+    def label(self) -> str:
+        where = self.file.name if self.file else f"in the movie (track #{self.index})"
+        return f"{self.lang}  {where}" + (f"  {self.title}" if self.title else "")
+
+
+def subtitle_choices(sc: Scan, files=()) -> list:
+    """The subtitles the TV could show: the movie's text tracks, then the subtitle `files` (finder.subtitle_files).
+    Image-based tracks (PGS, VobSub) are left out: they cannot be turned into text."""
+    out = []
+    for s in sc.subtitles:
+        if s.get("codec_name") in TEXT_SUBS:
+            tags = s.get("tags", {})
+            out.append(Subtitle(tags.get("language") or "und", index=s["index"], title=tags.get("title", "")))
+    stem = sc.path.stem
+    for f in files:
+        # Movie.en.srt, Movie.fr.forced.srt: any word after the movie's name. A file named otherwise: its last word only,
+        # as "It.2017.srt" is not Italian
+        words = f.stem[len(stem):].split(".") if f.name.startswith(stem + ".") else f.stem.split(".")[-1:]
+        code = next((w.lower() for w in words if w.lower() in KNOWN_LANGS), None)
+        out.append(Subtitle(norm_lang(code) if code else "und", file=f))
+    return out
+
+
 # ---------------------------------------------------------------- analysis
 
 @dataclass
@@ -325,6 +358,7 @@ class Analysis:
     peak: float
     avg: float
     audio: dict | None
+    subtitles: list = field(default_factory=list)  # the Subtitles chosen for the TV: only these become .vtt files
 
 
 def norm_lang(code: str | None) -> str:
@@ -347,11 +381,11 @@ def pick_audio(audios: list, lang: str | None) -> dict | None:
 
 
 def analyze(sc: Scan, max_mbps: float = DEFAULT_MAX_MBPS, force_h264: bool = False,
-            lang: str | None = None, audio_index: int | None = None) -> Analysis:
+            lang: str | None = None, audio_index: int | None = None, subtitles=()) -> Analysis:
     """What the file needs to play on a TV that plays the file itself.
 
     The TV decodes the video, so only its owner knows whether it plays HEVC: `force_h264` re-encodes HEVC for one
-    that does not (the Chromecasts before the Ultra)."""
+    that does not (the Chromecasts before the Ultra). `subtitles` are the Subtitles to export for the TV."""
     path, info, stats, duration = sc.path, sc.info, sc.stats, sc.duration
     v, audios, subs = sc.video, sc.audios, sc.subtitles
     a = next((x for x in audios if x["index"] == audio_index), None) if audio_index is not None \
@@ -474,13 +508,11 @@ def analyze(sc: Scan, max_mbps: float = DEFAULT_MAX_MBPS, force_h264: bool = Fal
         plan.video_why.append(f"cap bitrate to {max_mbps:g} Mbit/s")
 
     # --- subtitles
-    if subs:
-        text = [s for s in subs if s.get("codec_name") in TEXT_SUBS]
-        bitmap = [s for s in subs if s.get("codec_name") in BITMAP_SUBS]
-        msg = f"{len(text)} text track(s) → .vtt sidecar files"
-        if bitmap:
-            msg += f"; {len(bitmap)} image-based track(s) cannot be converted"
-        checks.append(Check("Subtitles", None, msg))
+    bitmap = [s for s in subs if s.get("codec_name") in BITMAP_SUBS]
+    if subtitles:
+        checks.append(Check("Subtitles", True, f"{', '.join(s.label for s in subtitles)} → .vtt file for the TV"))
+    elif bitmap:
+        checks.append(Check("Subtitles", None, f"{len(bitmap)} image-based track(s) cannot be shown on the TV"))
 
     # --- finalize plan
     plan.video = "encode" if plan.video_why else "copy"
@@ -497,7 +529,7 @@ def analyze(sc: Scan, max_mbps: float = DEFAULT_MAX_MBPS, force_h264: bool = Fal
     if codec == "hevc" and plan.video == "copy" and v.get("codec_tag_string") == "hev1":
         plan.remux = True
         plan.container_why.append("retag HEVC as hvc1 so Chrome/Apple decoders accept it")
-    return Analysis(checks, plan, max_mbps, peak, avg, a)
+    return Analysis(checks, plan, max_mbps, peak, avg, a, list(subtitles))
 
 
 # ---------------------------------------------------------------- doing the work
@@ -676,24 +708,19 @@ def run_ffmpeg(cmd: list, duration: float, label: str, progress: ProgressFactory
     bar.finish()
 
 
-def export_subtitles(src: Path, base: Path, subs: list, lang: str | None = None) -> list:
-    """Write text subtitle tracks as <base>.<lang>.vtt next to the video. Pass `output_path(src)` as `base`: those
-    names are ours to replace, unlike a <name>.<lang>.vtt the user may keep next to the movie."""
+def export_subtitles(src: Path, base: Path, subs: list) -> list:
+    """Write `subs` (Subtitles of the movie `src`) as <base>.<lang>.vtt next to the video. Pass `output_path(src)` as
+    `base`: those names are ours to replace, unlike a <name>.<lang>.vtt the user may keep next to the movie."""
     made, used = [], collections.Counter()
     for s in subs:
-        if s.get("codec_name") not in TEXT_SUBS:
-            continue
-        code = s.get("tags", {}).get("language", "und")
-        if lang and norm_lang(code) != norm_lang(lang):
-            continue
-        code = "".join(c if c.isalnum() or c == "-" else "-" for c in code).strip("-") or "und"  # "en/us" -> "en-us"
+        code = "".join(c if c.isalnum() or c == "-" else "-" for c in s.lang).strip("-") or "und"  # "en/us" -> "en-us"
         used[code] += 1
         suffix = code if used[code] == 1 else f"{code}{used[code]}"
         out = base.with_name(f"{base.stem}.{suffix}.vtt")
         part = out.with_name(out.name + ".part")  # a Ctrl-C midway leaves no half-written .vtt
         try:
-            p = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-i", str(src),
-                                "-map", f"0:{s['index']}", "-c:s", "webvtt", "-f", "webvtt", str(part)],
+            p = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", *_subtitle_input(s, src),
+                                "-c:s", "webvtt", "-f", "webvtt", str(part)],
                                capture_output=True, text=True)
             if p.returncode == 0 and part.exists() and part.stat().st_size > 0:
                 os.replace(part, out)
@@ -701,6 +728,29 @@ def export_subtitles(src: Path, base: Path, subs: list, lang: str | None = None)
         finally:
             part.unlink(missing_ok=True)
     return made
+
+
+def _subtitle_input(sub: Subtitle, src: Path) -> list:
+    """ffmpeg's input arguments for `sub`. A file that is not Unicode is read as Windows-1252, what older .srt files
+    use: read as UTF-8, every line with an accent would be dropped, and ffmpeg would still succeed."""
+    if sub.file is None:
+        return ["-i", str(src), "-map", f"0:{sub.index}"]
+    charset = [] if _is_unicode(sub.file) else ["-sub_charenc", "CP1252"]
+    return [*charset, "-i", str(sub.file), "-map", "0:s:0"]
+
+
+def _is_unicode(path: Path) -> bool:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return True  # ffmpeg says what is wrong with it
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):  # UTF-16, which ffmpeg converts itself
+        return True
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
 
 
 def decode_test(path: Path, duration: float) -> tuple[bool, float, str]:
@@ -793,7 +843,7 @@ def _finish(sc: Scan, an: Analysis, video: Path, converted: bool, started: float
                      an.max_mbps, progress,
                      h264=an.plan.video == "encode")
     curve = ver.curve if ver else cumulative_curve(sc.stats, sc.duration)
-    subs = export_subtitles(sc.path, output_path(sc.path), sc.subtitles)  # .cast.<lang>.vtt, even as-is
+    subs = export_subtitles(sc.path, output_path(sc.path), an.subtitles)  # .cast.<lang>.vtt, even as-is
     return Outcome(video, converted, ver, subs, time.monotonic() - started, curve, sc.duration)
 
 

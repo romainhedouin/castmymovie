@@ -40,8 +40,7 @@ class OddLanguageTag(unittest.TestCase):
     def test_a_slash_in_the_tag_names_a_plain_file(self):
         d = Path(tempfile.mkdtemp(prefix="castmymovie-langtag-"))
         self.addCleanup(shutil.rmtree, d, True)
-        subs = [{"index": 2, "codec_name": "subrip", "tags": {"language": "en/us"}},
-                {"index": 3, "codec_name": "subrip", "tags": {"language": "../.."}}]
+        subs = [engine.Subtitle("en/us", index=2), engine.Subtitle("../..", index=3)]
 
         def write(cmd, **kw):
             Path(cmd[-1]).write_text("WEBVTT\n")

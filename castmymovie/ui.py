@@ -248,16 +248,18 @@ class Wizard:
         self.step(2, "Checking your movie")
         sc = engine.scan(src, self.bar)
         audio_index = self.pick_audio(sc)
-        self.show_facts(sc, audio_index)
+        found = engine.subtitle_choices(sc, finder.subtitle_files(sc.path))
+        self.show_facts(sc, audio_index, found)
+        subtitles = self.pick_subtitles(found)
 
         self.step(3, "Choose the quality")
         force_h264 = self.pick_codec(sc, audio_index)
-        an = self.pick_quality(sc, audio_index, force_h264)
+        an = self.pick_quality(sc, audio_index, force_h264, subtitles)
         self.show_report(an)
 
         if an.plan.video == "encode" and self.pick_when(an) == "otf":
             outcome = self.stream_prepare(sc, an, self.bar)
-            self.show_stream_ready(outcome)
+            self.show_stream_ready(outcome, an)
             return outcome
 
         if not an.plan.changes:
@@ -291,11 +293,10 @@ class Wizard:
             return (engine.reuse_existing(sc, an, self.bar) if action == "use"
                     else engine.convert(sc, an, self.bar, overwrite=True))
 
-    def show_stream_ready(self, outcome) -> None:
+    def show_stream_ready(self, outcome, an: engine.Analysis) -> None:
         lines = [f"[bold]{escape(outcome.video.name)}[/]",
                  "Playback starts in a few seconds and the movie keeps converting while it plays."]
-        for s in outcome.subtitles:
-            lines.append(f"[ok]✓[/] Subtitles: {escape(s.name)}")
+        lines += self.subtitle_lines(outcome, an)
         self.console.print()
         self.console.print(Panel("\n".join(lines), title="[ok]Ready", border_style="green", expand=False))
 
@@ -313,7 +314,26 @@ class Wizard:
             choices.append((title, a["index"]))
         return self.prompt.select("This movie has several audio tracks. Which one?", choices, default=default["index"])
 
-    def show_facts(self, sc: engine.Scan, audio_index: int | None) -> None:
+    def pick_subtitles(self, found: list) -> list:
+        """The subtitles the TV should show: none (the default), or one of `found`, the movie's text tracks and the
+        subtitle files next to it. Asked before converting, so that only the chosen one is exported."""
+        if not found or not self.prompt.confirm("Show subtitles on the TV?", default=False):
+            return []
+        if len(found) == 1:
+            return found
+        return [self.prompt.select("Which subtitles?", [(s.label, s) for s in found], default=found[0],
+                                   filterable=True)]
+
+    @staticmethod
+    def subtitle_summary(found: list) -> str:
+        tracks = [s.lang for s in found if s.file is None]
+        files = len(found) - len(tracks)
+        parts = [f"{len(tracks)} in the movie ({', '.join(dict.fromkeys(tracks))})"] if tracks else []
+        if files:
+            parts.append(f"{files} file{'s' if files > 1 else ''} next to it")
+        return " · ".join(parts) or "none"
+
+    def show_facts(self, sc: engine.Scan, audio_index: int | None, subtitles: list = ()) -> None:
         v = sc.video
         a = next((x for x in sc.audios if x["index"] == audio_index), None) if audio_index is not None \
             else engine.pick_audio(sc.audios, None)
@@ -326,6 +346,7 @@ class Wizard:
         if a:
             t.add_row("Audio", escape(f"{a.get('codec_name', 'unknown').upper()} {a.get('channel_layout', '')}  [{a.get('tags', {}).get('language', 'und')}]"))
         t.add_row("Bitrate", f"average {sc.video_avg_bps() / 1e6:.1f} Mbit/s, [bold]peak {sc.video_peak_bps() / 1e6:.1f} Mbit/s[/]")
+        t.add_row("Subtitles", escape(self.subtitle_summary(subtitles)))
         self.console.print()
         self.console.print(Panel(t, border_style="dim", expand=False))
 
@@ -344,7 +365,8 @@ class Wizard:
             ("Yes, keep HEVC (Google TV, Chromecast with Google TV, Chromecast Ultra)", "hevc"),
             ("No, convert to H.264 (older Chromecasts; a slow re-encode)", "h264")], default="hevc") == "h264"
 
-    def pick_quality(self, sc: engine.Scan, audio_index: int | None, force_h264: bool = False) -> engine.Analysis:
+    def pick_quality(self, sc: engine.Scan, audio_index: int | None, force_h264: bool = False,
+                     subtitles=()) -> engine.Analysis:
         choices = []
         for name, mbps, who in PRESETS:
             an = engine.analyze(sc, mbps, force_h264=force_h264, audio_index=audio_index)
@@ -362,7 +384,7 @@ class Wizard:
                 except ValueError:
                     pass
                 self.console.print("[warn]Enter a number such as 8 or 12.5[/]")
-        return engine.analyze(sc, pick, force_h264=force_h264, audio_index=audio_index)
+        return engine.analyze(sc, pick, force_h264=force_h264, audio_index=audio_index, subtitles=subtitles)
 
     def show_report(self, an: engine.Analysis) -> None:
         t = Table.grid(padding=(0, 2))
@@ -386,10 +408,16 @@ class Wizard:
                              f"test decode {ver.decode_speed:.0f}× real-time")
             else:
                 lines += [f"[bad]✗[/] {escape(p)}" for p in ver.problems]
-        for s in outcome.subtitles:
-            lines.append(f"[ok]✓[/] Subtitles: {escape(s.name)}")
+        lines += self.subtitle_lines(outcome, an)
         self.console.print()
         self.console.print(Panel("\n".join(lines), title="[ok]Ready", border_style="green", expand=False))
+
+    @staticmethod
+    def subtitle_lines(outcome, an: engine.Analysis) -> list:
+        """The exported subtitles, or why the ones asked for will not show."""
+        if an.subtitles and not outcome.subtitles:
+            return [f"[bad]✗[/] Subtitles: {escape(an.subtitles[0].label)} could not be converted, none will show"]
+        return [f"[ok]✓[/] Subtitles: {escape(s.name)}" for s in outcome.subtitles]
 
     # --- 4: cast
     def offer_cast(self, outcome) -> None:
@@ -406,16 +434,15 @@ class Wizard:
         streaming = getattr(outcome, "on_the_fly", False)
         if not self.prompt.confirm("Play it on your TV now?", default=True):
             return
-        receiver, subtitles = None, None
+        receiver = None
         while True:
             receiver = receiver or self.pick_receiver()
             if receiver is None:
                 return
-            if subtitles is None:
-                subtitles = self.pick_subtitles(outcome.subtitles)
             start = self.ask_start(outcome.duration)
             extra = {"stream": outcome.make_stream()} if streaming else {}  # a new encoder for every attempt
-            session = self.caster(receiver, outcome.video, start, subtitles=subtitles, duration=outcome.duration, **extra)
+            session = self.caster(receiver, outcome.video, start, subtitles=outcome.subtitles, duration=outcome.duration,
+                                  **extra)
             ok = self.cast_to(session, receiver, outcome.video, outcome.curve)
             options = [("Cast it again", "again")]
             if streaming:
@@ -443,14 +470,6 @@ class Wizard:
         if outcome is not None:
             self.show_outcome(outcome, stream_outcome.analysis)
         return outcome
-
-    def pick_subtitles(self, subtitles: list) -> list:
-        """Which subtitles the TV should show, if the movie has any. Returns the chosen .vtt files (one or none)."""
-        if not subtitles:
-            return []
-        choices = [("No subtitles", "off")] + [(f"{s.stem.rsplit('.', 1)[-1]}  ({s.name})", s) for s in subtitles]
-        pick = self.prompt.select("Show subtitles on the TV?", choices, default="off")
-        return [] if pick == "off" else [pick]
 
     def pick_receiver(self):
         while True:

@@ -382,13 +382,14 @@ class Flow(unittest.TestCase):
         self.assertIn("Reloaded after a TV error at 41:10", out.getvalue())
 
     def test_subtitles_can_be_switched_on(self):
-        src = self.d / "subs.mkv"
+        src = self.d / "subs.mkv"   # an English track inside, and subs.srt next to it
         vtt = self.d / "subs.cast.eng.vtt"
-        script = Script(src, 6.0, True, TV, vtt, "", "done", False)
+        script = Script(src, True, engine.Subtitle("eng", index=2), 6.0, True, TV, "", "done", False)
         w, out = make_wizard(script, found=[found(src)])
         self.assertEqual(w.run(), 0)
-        self.assertIn("No subtitles", script.choices["Show subtitles on the TV?"])
+        self.assertEqual(script.choices["Which subtitles?"], ["eng  in the movie (track #2)", "und  subs.srt"])
         self.assertEqual(FakeNative.instances[0].subtitles, [vtt])
+        self.assertIn("Hello there", vtt.read_text())
 
     def test_native_sessions_report_on_themselves(self):
         session = FakeNative(TV, Path("/m.mp4"))

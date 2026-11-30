@@ -196,11 +196,12 @@ class StreamingCast(unittest.TestCase):
         self.assertEqual(len({id(s) for s in outcome.streams}), 3)
         self.assertEqual(script.asked.count("Which TV?"), 1)   # the TV is remembered
 
-    def test_subtitles_are_still_offered(self):
+    def test_the_subtitles_chosen_before_are_cast_every_time(self):
         vtt = Path("/movies/Big Movie.cast.eng.vtt")
-        w, _, script, outcome = self.cast(True, TV, vtt, "", "done", outcome=FakeStreamOutcome(subtitles=[vtt]))
+        w, _, script, outcome = self.cast(True, TV, "", "again", "", "done", outcome=FakeStreamOutcome(subtitles=[vtt]))
         w.offer_cast(outcome)
-        self.assertEqual(FakeNative.instances[0].subtitles, [vtt])
+        self.assertEqual([s.subtitles for s in FakeNative.instances], [[vtt], [vtt]])
+        self.assertNotIn("Show subtitles on the TV?", script.asked)
 
     def test_cleanup_when_the_movie_is_done(self):
         w, _, _, outcome = self.cast(True, TV, "", "done")
@@ -276,9 +277,10 @@ class FullFallback(unittest.TestCase):
         self.video = Path(self.tmp.name) / "Big Movie.cast.mp4"
         self.video.write_bytes(b"x" * 10)
         self.converted = engine.Outcome(self.video, True, None, [], 42.0, [0, 1000, 2000], 600.0)
+        self.analysis = engine.Analysis([], engine.Plan(video="encode"), 6.0, 0.0, 0.0, None)
 
     def run_flow(self, *answers, convert=None, reuse=None):
-        outcome = FakeStreamOutcome(scan=mock.sentinel.scan, analysis=mock.sentinel.analysis)
+        outcome = FakeStreamOutcome(scan=mock.sentinel.scan, analysis=self.analysis)
         script = Script(*answers)
         w, out = make_wizard(script)
         convert = convert or mock.Mock(return_value=self.converted)
@@ -289,7 +291,7 @@ class FullFallback(unittest.TestCase):
 
     def test_converting_fully_then_casting_the_file(self):
         w, out, script, outcome, convert = self.run_flow(True, TV, "", "full", "", "done")
-        convert.assert_called_once_with(mock.sentinel.scan, mock.sentinel.analysis, w.bar)
+        convert.assert_called_once_with(mock.sentinel.scan, self.analysis, w.bar)
         self.assertEqual(script.asked.count("Play it on your TV now?"), 1)     # no starting over
         self.assertEqual(script.asked.count("Which TV?"), 1)
         first, second = FakeNative.instances
@@ -306,7 +308,7 @@ class FullFallback(unittest.TestCase):
     def test_the_stream_is_cleaned_before_the_converted_file_is_cast(self):
         order = []
         w, out, script, outcome, _ = None, None, None, None, None
-        outcome = FakeStreamOutcome(scan=1, analysis=2)
+        outcome = FakeStreamOutcome(scan=1, analysis=self.analysis)
         outcome.cleanup = lambda: order.append("cleanup")
         script = Script(True, TV, "", "full", "", "done")
         w, out = make_wizard(script)
@@ -322,7 +324,7 @@ class FullFallback(unittest.TestCase):
         w, out, script, outcome, _ = self.run_flow(True, TV, "", "full", "use", "", "done",
                                                    convert=convert, reuse=reuse)
         self.assertIn("Big Movie.cast.mp4 already exists.", script.asked)
-        reuse.assert_called_once_with(mock.sentinel.scan, mock.sentinel.analysis, w.bar)
+        reuse.assert_called_once_with(mock.sentinel.scan, self.analysis, w.bar)
         self.assertEqual(FakeNative.instances[1].args[1], self.video)
 
     def test_an_existing_converted_file_can_be_overwritten(self):
