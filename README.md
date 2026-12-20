@@ -11,7 +11,7 @@ castmymovie
 
 ```
 ╭───────────────────────────────────────────────────────────────────╮
-│   castmymovie  v0.3.0                                             │
+│   castmymovie  v0.4.0                                             │
 │   Pick a movie → make it cast-ready → play it on your Google TV   │
 ╰───────────────────────────────────────────────────────────────────╯
 
@@ -41,15 +41,36 @@ castmymovie
 
 ## Install
 
-You need a Mac (Linux should work but is untested), Python 3.9+ and [ffmpeg](https://ffmpeg.org).
+### Mac app
+
+The same engine with a window instead of a terminal. It needs macOS 14 or newer and ffmpeg, and carries its own
+Python.
+
+1. `brew install ffmpeg`
+2. Download `CastMyMovie-<version>-macos-arm64.dmg` (Apple silicon) or `-x86_64.dmg` (Intel) from the
+   [Releases](https://github.com/romainhedouin/castmymovie/releases) page, open it, and drag CastMyMovie to
+   Applications.
+3. Open it. When macOS asks whether CastMyMovie may find devices on your local network, choose **Allow**: that is
+   how it finds your TV.
+
+Builds that are not notarized by Apple (the release notes say so) are blocked the first time you open them. Open
+System Settings > Privacy & Security, scroll down and choose **Open Anyway**; or run
+`xattr -dr com.apple.quarantine /Applications/CastMyMovie.app` once in Terminal.
+
+The terminal command below still works the same way, with or without the app.
+
+### Terminal
+
+You need a Mac (Linux should work but is untested), Python 3.9+ and [Homebrew](https://brew.sh) (or
+[ffmpeg](https://ffmpeg.org) installed some other way).
 
 ```
-brew install ffmpeg
 git clone https://github.com/romainhedouin/castmymovie && cd castmymovie
 ./install.sh
 ```
 
-`install.sh` creates a private virtualenv and puts `castmymovie` on your PATH. Re-run it to update.
+`install.sh` installs ffmpeg with Homebrew if it is missing, creates a private virtualenv and puts `castmymovie` on
+your PATH. Re-run it to update.
 Prefer pipx? `pipx install .` works too.
 
 ## How it works
@@ -177,9 +198,12 @@ address; the secret part of the movie's web address is written as `***`.
 python3 -m venv .venv && .venv/bin/pip install -e . && .venv/bin/python -m unittest discover -s tests
 ```
 
-About 400 tests, around 6 minutes, all on this machine (nothing goes beyond 127.0.0.1). They build tiny
+About 600 tests, around 3 minutes, all on this machine (nothing goes beyond 127.0.0.1). They build tiny
 synthetic clips with ffmpeg and exercise the converter, the movie server, the Cast sender against a fake TV
-(`tests/fakereceiver.py`), and the whole wizard with scripted prompts.
+(`tests/fakereceiver.py`), the whole wizard with scripted prompts, and the Mac app's backend.
+
+The Mac app lives in `macos/`; how it talks to the engine is in [the protocol notes](docs/gui-protocol.md), and
+how to build and release it is in [releasing](docs/releasing.md).
 
 ## License
 

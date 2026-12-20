@@ -1,0 +1,40 @@
+name: Smoke-test the packaged app
+description: >
+  Runs the built dist/CastMyMovie.app: the app's own --smoke-test, then the bundled Python
+  talking the backend protocol directly, then checks the signed bundle was not written to.
+runs:
+  using: composite
+  steps:
+    - name: App --smoke-test
+      shell: bash
+      run: |
+        set -euo pipefail
+        dist/CastMyMovie.app/Contents/MacOS/CastMyMovie --smoke-test
+
+    - name: Bundled Python answers hello
+      shell: bash
+      run: |
+        set -euo pipefail
+        PY=dist/CastMyMovie.app/Contents/Resources/python/bin/python3
+        # same environment the app gives its backend
+        export PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+        printf '{"id":1,"cmd":"hello"}\n' | "$PY" -m castmymovie.service >"$RUNNER_TEMP/hello.out"
+        cat "$RUNNER_TEMP/hello.out"
+        python3 - "$RUNNER_TEMP/hello.out" <<'PYEOF'
+        import json, sys
+
+        lines = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+        ready = [m for m in lines if m.get("event") == "ready"]
+        reply = [m for m in lines if m.get("id") == 1]
+        assert ready, "no ready event"
+        assert len(reply) == 1, f"expected one reply to request 1, got {reply}"
+        assert reply[0].get("ok") is True, f"hello failed: {reply[0]}"
+        assert reply[0]["result"].get("version"), "hello has no version"
+        print("hello ok: castmymovie", reply[0]["result"]["version"])
+        PYEOF
+
+    - name: Bundle is still intact (nothing wrote into it)
+      shell: bash
+      run: |
+        set -euo pipefail
+        codesign --verify --deep --strict --verbose=2 dist/CastMyMovie.app

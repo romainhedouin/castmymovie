@@ -1,0 +1,218 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish a GitHub Release (run it from a tag). Leave off for a dry run that only uploads the builds as workflow artifacts."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tag, __version__ and pyproject.toml agree
+        id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          init="$(sed -n 's/^__version__ *= *"\(.*\)".*/\1/p' castmymovie/__init__.py)"
+          proj="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          echo "castmymovie/__init__.py __version__: $init"
+          echo "pyproject.toml version:              $proj"
+          if [ -z "$init" ] || [ "$init" != "$proj" ]; then
+            echo "::error::castmymovie/__init__.py says '$init' but pyproject.toml says '$proj'. Make them the same, commit, and tag again."
+            exit 1
+          fi
+          if [ "$REF_TYPE" = "tag" ]; then
+            if [ "$REF_NAME" != "v$init" ]; then
+              echo "::error::The tag is '$REF_NAME' but the version in the code is '$init', so the tag should be 'v$init'. Delete the tag, fix the versions (or the tag name) and push again."
+              exit 1
+            fi
+          elif [ "$PUBLISH" = "true" ]; then
+            echo "::error::Publishing needs a tag: run this workflow from the tag v$init (Use workflow from > Tags), not from the branch '$REF_NAME'."
+            exit 1
+          else
+            echo "Dry run on branch '$REF_NAME': nothing will be published."
+          fi
+          echo "version=$init" >>"$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.arch }}
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Apple silicon
+          - arch: arm64
+            runner: macos-26
+          # Intel (x64 image; macos-15-intel also exists)
+          - arch: x86_64
+            runner: macos-26-intel
+    env:
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Import the signing certificate into a temporary keychain
+        if: ${{ env.MACOS_CERT_P12 != '' && env.MACOS_SIGN_IDENTITY != '' }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/castmymovie-build.keychain-db"
+          password="$(uuidgen)"
+          echo "$MACOS_CERT_P12" | base64 --decode >"$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERT_PASSWORD" -t cert -f pkcs12 -A
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          # put it first in the search list, keeping the others
+          existing="$(security list-keychains -d user | tr -d '"')"
+          # shellcheck disable=SC2086
+          security list-keychains -d user -s "$keychain" $existing
+          echo "KEYCHAIN_PATH=$keychain" >>"$GITHUB_ENV"
+          security find-identity -v -p codesigning "$keychain"
+
+      - name: Build the app
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          args=(--arch "$ARCH")
+          if [ -n "${KEYCHAIN_PATH:-}" ]; then
+            args+=(--sign "$MACOS_SIGN_IDENTITY")
+            if [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]; then
+              args+=(--notarize)
+            else
+              echo "::warning::Signed with Developer ID but not notarized: APPLE_ID, APPLE_TEAM_ID and APPLE_APP_PASSWORD are not all set."
+            fi
+          else
+            echo "::notice::No signing certificate configured: building an ad-hoc signed app."
+          fi
+          # build-app.sh reads MACOS_SIGN_IDENTITY as its default; we pass --sign explicitly instead
+          unset MACOS_SIGN_IDENTITY
+          macos/build-app.sh "${args[@]}"
+
+      - uses: ./.github/actions/smoke-test
+
+      - name: Remove the temporary keychain
+        if: ${{ always() && env.KEYCHAIN_PATH != '' }}
+        run: security delete-keychain "$KEYCHAIN_PATH" || true
+
+      - name: Upload the build
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    name: Publish the GitHub Release
+    needs: [check, build]
+    if: ${{ github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: ${{ github.ref_name }}
+      NOTARIZED_P12: ${{ secrets.MACOS_CERT_P12 }}
+      NOTARIZED_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+      NOTARIZED_ID: ${{ secrets.APPLE_ID }}
+      NOTARIZED_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+      NOTARIZED_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: release
+          merge-multiple: true
+
+      - name: Combined checksums
+        working-directory: release
+        run: |
+          set -euo pipefail
+          ls -l
+          for f in *.dmg *.zip; do
+            case "$f" in
+              CastMyMovie-"$VERSION"-macos-*) ;;
+              *) echo "::error::unexpected file $f (expected CastMyMovie-$VERSION-macos-<arch>.dmg or .zip)"; exit 1 ;;
+            esac
+          done
+          sha256sum -- *.dmg *.zip >SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Release notes
+        run: |
+          set -euo pipefail
+          {
+            echo "## Install"
+            echo
+            echo "Needs macOS 14 or newer and [ffmpeg](https://ffmpeg.org): \`brew install ffmpeg\`."
+            echo
+            echo "1. Download the \`.dmg\` for your Mac: \`arm64\` for Apple silicon (M1 and later), \`x86_64\` for Intel."
+            echo "2. Open it and drag CastMyMovie to Applications."
+            echo "3. Open CastMyMovie and allow local network access when macOS asks: it is how the app finds your TV."
+            echo
+            if [ -n "$NOTARIZED_P12" ] && [ -n "$NOTARIZED_IDENTITY" ] && [ -n "$NOTARIZED_ID" ] && [ -n "$NOTARIZED_TEAM" ] && [ -n "$NOTARIZED_PASSWORD" ]; then
+              echo "This build is signed with a Developer ID and notarized by Apple, so it opens normally."
+            else
+              echo "This build is **not notarized** (ad-hoc signed), so macOS blocks it the first time. Either:"
+              echo
+              echo "- open it once, then go to System Settings > Privacy & Security, scroll down and choose **Open Anyway**; or"
+              echo "- run \`xattr -dr com.apple.quarantine /Applications/CastMyMovie.app\` in Terminal, then open it."
+            fi
+            echo
+            echo "Check a download with \`shasum -a 256 -c SHA256SUMS\` (in the folder holding the files)."
+            echo
+          } >notes.md
+          cat notes.md
+
+      - name: Create the release
+        run: |
+          set -euo pipefail
+          flags=()
+          case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists: replacing its files."
+            gh release upload "$TAG" release/*.dmg release/*.zip release/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" release/*.dmg release/*.zip release/SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "CastMyMovie $VERSION" \
+              --notes-file notes.md --generate-notes \
+              ${flags[@]+"${flags[@]}"}
+          fi

@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (Python 3.12)
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg
+        run: brew install ffmpeg
+
+      - name: Install castmymovie
+        run: python -m pip install .
+
+      - name: Run the tests
+        env:
+          PYTHONPATH: .
+        run: python -m unittest discover -s tests
+
+  app:
+    name: Mac app
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the app
+        run: macos/build-app.sh
+
+      - uses: ./.github/actions/smoke-test
+
+      - name: Upload the dmg
+        uses: actions/upload-artifact@v7
+        with:
+          name: CastMyMovie-dmg
+          path: dist/*.dmg
+          retention-days: 3
+          if-no-files-found: error

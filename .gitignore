@@ -7,3 +7,8 @@ dist/
 *.part
 *.cast.mp4
 *.cast.*.vtt
+macos/.build/
+macos/.build-app/
+macos/.swiftpm/
+macos/.cache/
+*.dmg
