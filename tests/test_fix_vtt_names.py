@@ -69,7 +69,7 @@ class AsIsMovie(unittest.TestCase):
 
 
 class Interrupted(unittest.TestCase):
-    """No ffmpeg needed: subprocess.run is replaced by one that writes half a file to the output, then stops."""
+    """No ffmpeg needed: engine.run_captured is replaced by one that writes half a file to the output, then stops."""
 
     def setUp(self):
         self.d = Path(tempfile.mkdtemp(prefix="castmymovie-vtt-"))
@@ -82,7 +82,7 @@ class Interrupted(unittest.TestCase):
         def half_written(cmd, **kw):
             Path(cmd[-1]).write_text("WEBVTT\n\n00:00.000 --> 00:0")
             return then(cmd)
-        with mock.patch.object(engine.subprocess, "run", side_effect=half_written):
+        with mock.patch.object(engine, "run_captured", side_effect=half_written):
             return engine.export_subtitles(self.d / "Movie.mp4", engine.output_path(self.d / "Movie.mp4"), self.subs)
 
     def test_ctrl_c_leaves_no_half_written_vtt(self):

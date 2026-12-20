@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -88,11 +89,61 @@ def have_ffmpeg() -> bool:
     return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
 
+# ffmpeg/ffprobe runs that have no progress bar to stop them (probe, the decode test, the subtitle export). The terminal
+# never stops them; the Mac app's backend does, with `kill_children`, when a job is cancelled or the app goes away.
+_children: set = set()                 # the live ones
+_children_lock = threading.Lock()
+_children_refused = False              # set by kill_children: no new one starts until allow_children
+
+
+def run_captured(cmd: list) -> subprocess.CompletedProcess:
+    """`subprocess.run(cmd, capture_output=True, text=True)`, except that the child can be killed from another thread
+    (`kill_children`). A child killed that way, or refused because one was, raises CastError("Cancelled.") instead of
+    returning a failed result that would be taken for a corrupt file."""
+    with _children_lock:  # started under the lock: kill_children cannot slip in between the start and the registration
+        if _children_refused:
+            raise CastError("Cancelled.")
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        _children.add(proc)
+    try:
+        with proc:
+            try:
+                out, err = proc.communicate()
+            except BaseException:  # what subprocess.run does: do not leave the child behind
+                proc.kill()
+                raise
+    finally:
+        with _children_lock:
+            _children.discard(proc)
+    with _children_lock:
+        if _children_refused:
+            raise CastError("Cancelled.")
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def kill_children() -> None:
+    """Kill the runs of `run_captured` that are live, and refuse new ones until `allow_children`."""
+    global _children_refused
+    with _children_lock:
+        _children_refused = True
+        live = list(_children)
+    for proc in live:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def allow_children() -> None:
+    """Undo `kill_children`: the next job may run ffmpeg again."""
+    global _children_refused
+    with _children_lock:
+        _children_refused = False
+
+
 def probe(path: Path) -> dict:
-    p = subprocess.run(
-        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", str(path)],
-        capture_output=True, text=True,
-    )
+    p = run_captured(
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", str(path)])
     if p.returncode:
         raise CastError(f"ffprobe could not read {path.name}: {p.stderr.strip() or 'unknown error'}")
     return json.loads(p.stdout)
@@ -719,9 +770,8 @@ def export_subtitles(src: Path, base: Path, subs: list) -> list:
         out = base.with_name(f"{base.stem}.{suffix}.vtt")
         part = out.with_name(out.name + ".part")  # a Ctrl-C midway leaves no half-written .vtt
         try:
-            p = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", *_subtitle_input(s, src),
-                                "-c:s", "webvtt", "-f", "webvtt", str(part)],
-                               capture_output=True, text=True)
+            p = run_captured(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", *_subtitle_input(s, src),
+                              "-c:s", "webvtt", "-f", "webvtt", str(part)])
             if p.returncode == 0 and part.exists() and part.stat().st_size > 0:
                 os.replace(part, out)
                 made.append(out)
@@ -759,8 +809,8 @@ def decode_test(path: Path, duration: float) -> tuple[bool, float, str]:
     worst = float("inf")
     for start, length in spans:
         t0 = time.monotonic()
-        p = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-ss", f"{start:.2f}", "-t", f"{length:.2f}",
-                            "-i", str(path), "-f", "null", "-"], capture_output=True, text=True)
+        p = run_captured(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-ss", f"{start:.2f}", "-t", f"{length:.2f}",
+                          "-i", str(path), "-f", "null", "-"])
         elapsed = max(time.monotonic() - t0, 1e-3)
         if p.returncode or p.stderr.strip():
             return False, 0.0, p.stderr.strip().splitlines()[0] if p.stderr.strip() else "decode failed"
@@ -885,3 +935,50 @@ def fmt_dur(seconds: float) -> str:
 
 def fmt_size(nbytes: float) -> str:
     return f"{nbytes / 1e9:.2f} GB" if nbytes >= 1e9 else f"{nbytes / 1e6:.0f} MB"
+
+
+# ---------------------------------------------------------------- what both front ends say about a movie
+
+# name, peak Mbit/s allowed, who it is for. The keys are how the Mac app names the same four choices.
+PRESETS = [
+    ("Weak Wi-Fi", DEFAULT_MAX_MBPS, "2.4 GHz or far from the router (safest)"),
+    ("Good Wi-Fi", 10.0, "5 GHz in the same room"),
+    ("Great Wi-Fi", 20.0, "5 GHz with a strong signal"),
+    ("Original", NO_CAP_MBPS, "keep the quality, only fix what is incompatible"),
+]
+PRESET_KEYS = ("weak", "good", "great", "original")
+
+
+def limit_text(max_mbps: float) -> str:
+    return "no cap" if max_mbps >= NO_CAP_MBPS else f"{max_mbps:g} Mbit/s"
+
+
+def preview(an: Analysis) -> str:
+    """One short phrase for what the analysis would do to the movie."""
+    if an.plan.mode == "re-encode" and an.plan.video == "copy":
+        return "remux + audio"  # only the sound is converted: seconds, not a slow video encode
+    return {"as-is": "ready as is", "remux": "instant remux", "re-encode": "re-encode (slow)"}[an.plan.mode]
+
+
+def asks_hevc(sc: Scan, audio_index: int | None) -> bool:
+    """Whether to ask if the TV plays HEVC. The TV decodes the video and does not tell us whether it can, so this is
+    asked, and only for an HEVC movie whose video could be kept (at the "Original" quality)."""
+    return sc.video.get("codec_name") == "hevc" and \
+        analyze(sc, NO_CAP_MBPS, audio_index=audio_index).plan.video == "copy"
+
+
+def audio_label(audio: dict) -> str:
+    """How an audio track is listed: `#1  eng  AAC 5.1(side)  (title)`."""
+    tags = audio.get("tags", {})
+    label = f"#{audio['index']}  {tags.get('language', 'und')}  {audio.get('codec_name', 'unknown').upper()} {audio.get('channel_layout', '')}"
+    return label + f"  ({tags['title']})" if tags.get("title") else label
+
+
+def subtitle_summary(found: list) -> str:
+    """The subtitles on offer in a few words: `1 in the movie (eng) · 2 files next to it`."""
+    tracks = [s.lang for s in found if s.file is None]
+    files = len(found) - len(tracks)
+    parts = [f"{len(tracks)} in the movie ({', '.join(dict.fromkeys(tracks))})"] if tracks else []
+    if files:
+        parts.append(f"{files} file{'s' if files > 1 else ''} next to it")
+    return " · ".join(parts) or "none"

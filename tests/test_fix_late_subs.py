@@ -45,7 +45,7 @@ class OddLanguageTag(unittest.TestCase):
         def write(cmd, **kw):
             Path(cmd[-1]).write_text("WEBVTT\n")
             return subprocess.CompletedProcess(cmd, 0, "", "")
-        with mock.patch.object(engine.subprocess, "run", side_effect=write):
+        with mock.patch.object(engine, "run_captured", side_effect=write):
             made = engine.export_subtitles(d / "Movie.mkv", engine.output_path(d / "Movie.mkv"), subs)
         self.assertEqual([p.name for p in made], ["Movie.cast.en-us.vtt", "Movie.cast.und.vtt"])
         self.assertTrue(all(p.parent == d for p in made))

@@ -31,13 +31,7 @@ QSTYLE = questionary.Style([
     ("instruction", "fg:#808080"), ("text", ""), ("hint", "fg:#808080"),
 ])
 
-# name, peak Mbit/s allowed, who it is for
-PRESETS = [
-    ("Weak Wi-Fi", engine.DEFAULT_MAX_MBPS, "2.4 GHz or far from the router (safest)"),
-    ("Good Wi-Fi", 10.0, "5 GHz in the same room"),
-    ("Great Wi-Fi", 20.0, "5 GHz with a strong signal"),
-    ("Original", engine.NO_CAP_MBPS, "keep the quality, only fix what is incompatible"),
-]
+PRESETS = engine.PRESETS  # shared with the Mac app's backend, which has no terminal and cannot import this module
 
 
 # ---------------------------------------------------------------- progress bars
@@ -307,11 +301,7 @@ class Wizard:
         default = engine.pick_audio(audios, None)
         choices = []
         for a in audios:
-            tags = a.get("tags", {})
-            title = f"#{a['index']}  {tags.get('language', 'und')}  {a.get('codec_name', 'unknown').upper()} {a.get('channel_layout', '')}"
-            if tags.get("title"):
-                title += f"  ({tags['title']})"
-            choices.append((title, a["index"]))
+            choices.append((engine.audio_label(a), a["index"]))
         return self.prompt.select("This movie has several audio tracks. Which one?", choices, default=default["index"])
 
     def pick_subtitles(self, found: list) -> list:
@@ -326,12 +316,7 @@ class Wizard:
 
     @staticmethod
     def subtitle_summary(found: list) -> str:
-        tracks = [s.lang for s in found if s.file is None]
-        files = len(found) - len(tracks)
-        parts = [f"{len(tracks)} in the movie ({', '.join(dict.fromkeys(tracks))})"] if tracks else []
-        if files:
-            parts.append(f"{files} file{'s' if files > 1 else ''} next to it")
-        return " · ".join(parts) or "none"
+        return engine.subtitle_summary(found)
 
     def show_facts(self, sc: engine.Scan, audio_index: int | None, subtitles: list = ()) -> None:
         v = sc.video
@@ -351,15 +336,12 @@ class Wizard:
         self.console.print(Panel(t, border_style="dim", expand=False))
 
     def preview(self, an: engine.Analysis) -> str:
-        if an.plan.mode == "re-encode" and an.plan.video == "copy":
-            return "remux + audio"  # only the sound is converted: seconds, not a slow video encode
-        return {"as-is": "ready as is", "remux": "instant remux", "re-encode": "re-encode (slow)"}[an.plan.mode]
+        return engine.preview(an)
 
     def pick_codec(self, sc: engine.Scan, audio_index: int | None) -> bool:
         """True to re-encode an HEVC movie to H.264. The TV decodes the video and does not tell us whether it can, so
         this is asked, and only when the HEVC could be kept (at the "Original" quality)."""
-        if sc.video.get("codec_name") != "hevc" or \
-                engine.analyze(sc, engine.NO_CAP_MBPS, audio_index=audio_index).plan.video != "copy":
+        if not engine.asks_hevc(sc, audio_index):
             return False
         return self.prompt.select("This movie is HEVC (H.265). Can your TV play HEVC?", [
             ("Yes, keep HEVC (Google TV, Chromecast with Google TV, Chromecast Ultra)", "hevc"),
@@ -370,8 +352,7 @@ class Wizard:
         choices = []
         for name, mbps, who in PRESETS:
             an = engine.analyze(sc, mbps, force_h264=force_h264, audio_index=audio_index)
-            limit = "no cap" if mbps >= engine.NO_CAP_MBPS else f"{mbps:g} Mbit/s"
-            choices.append((f"{name:<12}{limit:<10} {self.preview(an):<17} {who}", mbps))
+            choices.append((f"{name:<12}{engine.limit_text(mbps):<10} {self.preview(an):<17} {who}", mbps))
         choices.append(("Custom…", "custom"))
         pick = self.prompt.select("How good is the Wi-Fi to your TV?", choices, default=PRESETS[0][1])
         if pick == "custom":
