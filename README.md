@@ -61,16 +61,19 @@ The terminal command below still works the same way, with or without the app.
 
 ### Terminal
 
-You need a Mac (Linux should work but is untested), Python 3.9+ and [Homebrew](https://brew.sh) (or
-[ffmpeg](https://ffmpeg.org) installed some other way).
+You need a Mac (Linux should work but is untested) with Python 3.9+: if `git` or `python3` offers to install
+Apple's command line developer tools, accept, then run the commands again.
 
 ```
 git clone https://github.com/romainhedouin/castmymovie && cd castmymovie
 ./install.sh
 ```
 
-`install.sh` installs ffmpeg with Homebrew if it is missing, creates a private virtualenv and puts `castmymovie` on
-your PATH. Re-run it to update.
+`install.sh` creates a private virtualenv and puts `castmymovie` on your PATH; when no folder on your PATH is
+writable (an Intel Mac without Homebrew), it asks for your password to use `/usr/local/bin`. If the Mac has no
+[ffmpeg](https://ffmpeg.org), it gets one: with Homebrew on Apple silicon, otherwise a static build from
+[martin-riedl.de](https://ffmpeg.martin-riedl.de) (Homebrew no longer has a prebuilt ffmpeg for Intel Macs).
+Re-run it to update.
 Prefer pipx? `pipx install .` works too.
 
 ## How it works
